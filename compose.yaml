@@ -1,0 +1,260 @@
+name: atmosiq6-0
+services:
+  minio:
+    image: atmosiq6.0-minio:latest
+    container_name: atmosiq6.0-minio
+    ports:
+    - 9000:9000
+    - 9001:9001
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in data-storage/.env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in data-storage/.env}
+    volumes:
+    - minio_data:/data
+    command: server /data --console-address ":9001"
+    restart: unless-stopped
+    pull_policy: never
+  storage-init:
+    build:
+      context: ./data-storage
+      dockerfile: docker/Dockerfile.consumer
+    env_file: ./data-storage/.env
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+    depends_on:
+    - minio
+    command:
+    - python
+    - -u
+    - jobs/create_buckets.py
+    restart: 'no'
+    container_name: atmosiq6.0-storage-init
+    image: atmosiq6.0-storage-init:latest
+  consumer:
+    build:
+      context: ./data-storage
+      dockerfile: docker/Dockerfile.consumer
+    env_file: ./data-storage/.env
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: meteo
+      KAFKA_GROUP_ID: atmosiq-storage-v1
+    depends_on:
+      storage-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    restart: on-failure
+    container_name: atmosiq6.0-consumer
+    image: atmosiq6.0-consumer:latest
+  spark:
+    build:
+      context: ./data-storage
+      dockerfile: docker/Dockerfile.spark
+    container_name: atmosiq6.0-spark
+    env_file: ./data-storage/.env
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      SPARK_LOCAL_IP: 127.0.0.1
+    volumes:
+    - ./data-storage/..:/opt/atmosiq:ro
+    depends_on:
+      storage-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    image: atmosiq6.0-spark:latest
+  kafka:
+    image: atmosiq6.0-kafka:3.8.0
+    container_name: atmosiq6.0-kafka
+    ports:
+    - 9094:9094
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+    restart: unless-stopped
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >
+        /dev/null 2>&1
+      interval: 5s
+      timeout: 10s
+      retries: 30
+    volumes:
+    - kafka_data:/tmp/kraft-combined-logs
+    pull_policy: never
+  kafka-init:
+    image: atmosiq6.0-kafka:3.8.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: on-failure
+    entrypoint:
+    - /bin/sh
+    - -c
+    command:
+    - /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists
+      --topic meteo --partitions 3 --replication-factor 1
+    container_name: atmosiq6.0-kafka-init
+    pull_policy: never
+  mosquitto:
+    image: atmosiq6.0-mqtt:2
+    container_name: atmosiq6.0-mqtt
+    ports:
+    - 1883:1883
+    volumes:
+    - ./ingestion/mqtt/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    restart: unless-stopped
+    healthcheck:
+      test:
+      - CMD
+      - mosquitto_pub
+      - -h
+      - localhost
+      - -t
+      - atmosiq/health
+      - -m
+      - ready
+      interval: 3s
+      timeout: 5s
+      retries: 20
+    pull_policy: never
+  bridge:
+    build:
+      context: ./ingestion
+    container_name: atmosiq6.0-bridge
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      mosquitto:
+        condition: service_healthy
+    environment:
+      MQTT_HOST: mosquitto
+      KAFKA_SERVER: kafka:9092
+    restart: unless-stopped
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - from pathlib import Path; assert Path('/tmp/atmosiq6.0-bridge-ready').exists()
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    image: atmosiq6.0-bridge:latest
+  replay:
+    build:
+      context: ./data-storage
+      dockerfile: docker/Dockerfile.consumer
+    env_file: ./data-storage/.env
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      MQTT_HOST: mosquitto
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: meteo
+      KAFKA_GROUP_ID: atmosiq-storage-v1
+    volumes:
+    - ./data-storage/..:/opt/atmosiq:ro
+    depends_on:
+      bridge:
+        condition: service_healthy
+      consumer:
+        condition: service_started
+    entrypoint:
+    - python
+    - -u
+    - /opt/atmosiq/data-storage/jobs/replay_dataset.py
+    profiles:
+    - tools
+    container_name: atmosiq6.0-replay
+    image: atmosiq6.0-replay:latest
+  postgres:
+    image: atmosiq6.0-postgres:16
+    container_name: atmosiq6.0-postgres
+    environment:
+      POSTGRES_USER: atmos
+      POSTGRES_PASSWORD: atmos
+      POSTGRES_DB: meteo
+    ports:
+    - 5432:5432
+    volumes:
+    - pgdata:/var/lib/postgresql/data
+    - ./orchestration/sql:/sql
+    - ./orchestration/sql/init.sql:/docker-entrypoint-initdb.d/01-init.sql
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U atmos -d meteo
+      interval: 5s
+      retries: 10
+    pull_policy: never
+  airflow:
+    build:
+      context: ./orchestration
+      dockerfile: Dockerfile.airflow
+    image: atmosiq6.0-airflow:2.10.3
+    container_name: atmosiq6.0-airflow
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+      METEO_DATASET_RUN_ID: ${METEO_DATASET_RUN_ID:-intel-complete-v1}
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://atmos:atmos@postgres:5432/airflow
+    ports:
+    - 8081:8080
+    volumes:
+    - ./orchestration/dags:/opt/airflow/dags
+    - /var/run/docker.sock:/var/run/docker.sock
+    command: 'bash -c "airflow db migrate && airflow users create --username admin
+      --password admin --firstname Admin --lastname Atmos --role Admin --email admin@atmosiq.local
+      || true; airflow scheduler & exec airflow webserver"
+
+      '
+  grafana:
+    image: atmosiq6.0-grafana:11.2.0
+    container_name: atmosiq6.0-grafana
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    ports:
+    - 3000:3000
+    volumes:
+    - grafanadata:/var/lib/grafana
+    - ./orchestration/grafana/provisioning:/etc/grafana/provisioning
+    - ./orchestration/grafana/dashboards:/var/lib/grafana/dashboards
+    pull_policy: never
+  kafka-ui:
+    image: atmosiq6.0-kafka-ui:v0.7.2
+    container_name: atmosiq6.0-kafka-ui
+    ports:
+    - "127.0.0.1:8085:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: AtmosIQ
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_READONLY: 'true'
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    pull_policy: never
+
+volumes:
+  minio_data: null
+  kafka_data: null
+  pgdata: null
+  grafanadata: null

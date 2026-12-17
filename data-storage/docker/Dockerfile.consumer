@@ -1,0 +1,7 @@
+FROM python:3.11-slim-bookworm
+WORKDIR /opt/atmosiq/data-storage
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY common/ ./common/
+COPY jobs/ ./jobs/
+CMD ["python", "-u", "jobs/kafka_to_bronze.py"]

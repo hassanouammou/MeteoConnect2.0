@@ -1,0 +1,147 @@
+[
+  {
+    "title": "AtmosIQ",
+    "points": [
+      "De la mesure des capteurs à l’analyse météorologique",
+      "Projet Big Data · Environnement / IoT",
+      "Équipe : Membre 1 · Membre 2 · Membre 3 · Membre 4 · Membre 5"
+    ]
+  },
+  {
+    "title": "Pourquoi centraliser les mesures ?",
+    "points": [
+      "Des capteurs dispersés produisent des flux continus.",
+      "Des valeurs manquantes, incohérentes ou figées fragilisent les analyses.",
+      "Objectif : centraliser, fiabiliser et exploiter les mesures."
+    ]
+  },
+  {
+    "title": "Une architecture, cinq contributions",
+    "points": [
+      "Membre 1 : stations et rejeu Python → MQTT",
+      "Membre 2 : passerelle MQTT → Kafka, topic meteo",
+      "Membre 3 : MinIO + Spark + Hudi, Bronze → Silver → Gold",
+      "Membre 4 : Spark SQL, anomalies et prévision MLlib",
+      "Membre 5 : Airflow → PostgreSQL → Grafana",
+      "Branches sans préfixe feature/ : weather-simulation, data-ingestion, data-storage, data-processing, orchestration-dashboard."
+    ]
+  },
+  {
+    "title": "Les données : Intel Berkeley",
+    "points": [
+      "Dataset de capteurs de laboratoire utilisé pour expérimenter l’architecture météo.",
+      "Source fournie : ingestion/mqtt/data/data.txt.gz",
+      "2 313 682 lignes source, dont 2 313 156 mesures interprétables.",
+      "Période : 28 février au 5 avril 2004.",
+      "Température, humidité, luminosité et tension ; NOAA ISD également pris en charge par le lecteur, sans résultat complet revendiqué."
+    ]
+  },
+  {
+    "title": "Membre 1 · Simuler et rejouer les stations",
+    "points": [
+      "Python : mode synthétique ou rejeu de données Intel / NOAA.",
+      "Mesure JSON : station_id, ts UTC, ingest_ts, temperature, humidity…",
+      "Publication MQTT meteo/stations/<station_id>, QoS 1.",
+      "Les champs absents du dataset restent nuls."
+    ]
+  },
+  {
+    "title": "Membre 2 · Transporter les messages",
+    "points": [
+      "La passerelle s’abonne à meteo/# sur MQTT.",
+      "Validation JSON et présence de station_id.",
+      "Publication vers le topic Kafka meteo ; clé = identifiant de station.",
+      "Le stockage conserve le message original avant de valider l’offset Kafka."
+    ]
+  },
+  {
+    "title": "Membre 3 · Bronze, Silver et Gold",
+    "points": [
+      "Bronze : source originale, lots JSON et manifeste SHA-256 dans MinIO.",
+      "Silver : types, horodatage, température de −40 à 60 °C et humidité de 0 à 100 %.",
+      "Hudi : upserts par station et horodatage.",
+      "Gold : moyennes et nombre de mesures par identifiant.",
+      "Deux entrées : flux Kafka et import batch direct du dataset."
+    ]
+  },
+  {
+    "title": "Le dataset complet, réellement traité",
+    "points": [
+      "Bronze : 2 313 156 mesures, 232 lots JSON.",
+      "Silver : 1 903 158 mesures validées ; 409 998 rejetées.",
+      "Gold : 58 identifiants, dont 5 absents du référentiel de 54 capteurs.",
+      "Les rejets et 526 lignes illisibles restent archivés dans Bronze.",
+      "Aucun doublon station/horodatage dans le traitement vérifié.",
+      "Batch direct vers MinIO : ces compteurs ne prouvent pas un passage complet par MQTT/Kafka."
+    ]
+  },
+  {
+    "title": "Membre 4 · Contrôler la qualité",
+    "points": [
+      "Spark SQL : types, valeurs absentes, bornes physiques et horodatage.",
+      "Signaux d’anomalie : sauts de température et séries de valeurs figées.",
+      "Statistiques et indicateurs de qualité conservés pour analyse.",
+      "Un signal suspect indique un capteur à examiner ; il ne prouve pas une panne."
+    ]
+  },
+  {
+    "title": "Membre 4 · Prévoir la température",
+    "points": [
+      "Spark MLlib : régression linéaire.",
+      "Variables : température, humidité, heure cyclique et station encodée.",
+      "Cible : prochaine température observée par station.",
+      "Découpage chronologique et comparaison à une baseline de persistance.",
+      "Mesures d’évaluation : MAE, RMSE et R².",
+      "Le code exige un historique suffisant ; aucune performance robuste sur le dataset complet n’est revendiquée."
+    ]
+  },
+  {
+    "title": "Membre 5 · Orchestrer avec Airflow",
+    "points": [
+      "DAG meteo_daily, planification quotidienne et une relance automatique.",
+      "Vérification Bronze → Silver → Gold → qualité → prévision.",
+      "Chargement PostgreSQL et création des vues.",
+      "Le DAG actuel cible bronze/meteo/ ; le batch Intel utilise datasets/intel-berkeley/.",
+      "Étape restante : aligner les chemins pour orchestrer le dataset complet."
+    ]
+  },
+  {
+    "title": "Membre 5 · Rendre les résultats lisibles",
+    "points": [
+      "Grafana interroge PostgreSQL pour afficher mesures, qualité et prévisions disponibles.",
+      "Captures du dépôt : démonstration sur 3 stations et 4 mesures.",
+      "Ces écrans illustrent le fonctionnement du dashboard.",
+      "Ils n’affichent pas encore les 1,9 million de mesures Silver du batch Intel."
+    ]
+  },
+  {
+    "title": "Démonstration : trois preuves concrètes",
+    "points": [
+      "MinIO : source, manifeste, table Hudi et exports.",
+      "CSV station_statistics.csv + processing_report.json.",
+      "Commande : .\\data-storage\\storage.ps1 results",
+      "Tests stockage : 8 tests unitaires ; vérifications Spark/Hudi et Kafka effectuées.",
+      "Distinguer les résultats du dataset complet et la démonstration Grafana."
+    ]
+  },
+  {
+    "title": "Limites et prochaines étapes",
+    "points": [
+      "Raccorder les chemins du dataset complet au DAG et au chargement PostgreSQL.",
+      "Évaluer la prévision sur un historique suffisant et sur un jeu de test temporel.",
+      "Examiner les identifiants sans référence et les causes des rejets.",
+      "Ajouter surveillance des services, suivi des retards et validation de bout en bout.",
+      "Reproduire l’exécution complète depuis une configuration partagée."
+    ]
+  },
+  {
+    "title": "AtmosIQ · Centraliser, fiabiliser, exploiter",
+    "points": [
+      "Une architecture IoT / Big Data répartie entre cinq membres.",
+      "Un stockage vérifié sur plus de 2,3 millions de mesures.",
+      "Des modules de qualité, de prévision, d’orchestration et de visualisation.",
+      "Prochaine étape : une démonstration intégrée sur le dataset complet.",
+      "Merci · Questions"
+    ]
+  }
+]

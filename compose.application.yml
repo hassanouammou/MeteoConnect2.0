@@ -1,0 +1,46 @@
+# Overlay for data-storage/docker-compose.yml + docker-compose.kafka.yml.
+# Real records only. Ingestion is an explicit, verified one-off replay.
+services:
+  spark:
+    image: atmosiq2-spark:application
+  consumer:
+    environment:
+      BRONZE_BATCH_SIZE: "1000"
+    restart: unless-stopped
+  replay:
+    profiles: [tools]
+  streaming:
+    image: atmosiq2-spark:application
+    container_name: atmosiq2-streaming
+    env_file: .env
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      SPARK_LOCAL_IP: 127.0.0.1
+    volumes:
+      - ..:/opt/atmosiq:ro
+    depends_on:
+      kafka:
+        condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - local[1]
+      - --driver-memory
+      - 768m
+      - /opt/atmosiq/data_processing/streaming_processing.py
+      - --bootstrap-servers
+      - kafka:9092
+      - --starting-offsets
+      - earliest
+      - --replay-id
+      - ${METEO_DATASET_RUN_ID:-intel-complete-v1}
+      - --output
+      - s3a://silver/streaming/${METEO_DATASET_RUN_ID:-intel-complete-v1}/anomalies/
+      - --checkpoint
+      - s3a://silver/streaming/${METEO_DATASET_RUN_ID:-intel-complete-v1}/checkpoint/
+    restart: unless-stopped
+networks:
+  default:
+    name: atmosiq-net

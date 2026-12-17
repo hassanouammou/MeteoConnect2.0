@@ -1,0 +1,5 @@
+FROM apache/airflow:2.10.3
+USER root
+RUN curl -fsSL https://download.docker.com/linux/static/stable/x86_64/docker-27.3.1.tgz | tar -xz -C /tmp docker/docker \
+ && mv /tmp/docker/docker /usr/local/bin/docker && rm -rf /tmp/docker
+USER airflow

@@ -1,0 +1,26 @@
+FROM python:3.11-slim-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends openjdk-17-jre-headless curl && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir pyspark==3.5.3 && ln -s /usr/local/lib/python3.11/site-packages/pyspark /opt/spark
+ARG MAVEN_REPOSITORY=https://repo.maven.apache.org/maven2
+# Match Spark's Hadoop 3.3.4 distribution and Scala 2.12.
+RUN curl -fsSL --retry 5 --retry-all-errors ${MAVEN_REPOSITORY}/org/apache/hudi/hudi-spark3.5-bundle_2.12/1.0.2/hudi-spark3.5-bundle_2.12-1.0.2.jar -o /opt/spark/jars/hudi-spark3.5-bundle_2.12-1.0.2.jar
+RUN curl -fsSL --retry 5 --retry-all-errors ${MAVEN_REPOSITORY}/org/apache/hadoop/hadoop-aws/3.3.4/hadoop-aws-3.3.4.jar -o /opt/spark/jars/hadoop-aws-3.3.4.jar
+RUN curl -fsSL --retry 5 --retry-all-errors ${MAVEN_REPOSITORY}/com/amazonaws/aws-java-sdk-bundle/1.12.262/aws-java-sdk-bundle-1.12.262.jar -o /opt/spark/jars/aws-java-sdk-bundle-1.12.262.jar
+COPY requirements.txt /tmp/storage-requirements.txt
+RUN pip install --no-cache-dir -r /tmp/storage-requirements.txt
+RUN pip install --no-cache-dir numpy==1.26.4 scipy==1.13.1
+# Connectors for the streaming job and the Grafana/PostgreSQL export.
+RUN for artifact in \
+    org/apache/spark/spark-sql-kafka-0-10_2.12/3.5.3/spark-sql-kafka-0-10_2.12-3.5.3.jar \
+    org/apache/spark/spark-token-provider-kafka-0-10_2.12/3.5.3/spark-token-provider-kafka-0-10_2.12-3.5.3.jar \
+    org/apache/kafka/kafka-clients/3.4.1/kafka-clients-3.4.1.jar \
+    org/apache/commons/commons-pool2/2.11.1/commons-pool2-2.11.1.jar \
+    org/postgresql/postgresql/42.7.4/postgresql-42.7.4.jar; do \
+    curl -fsSL --retry 5 --retry-all-errors "${MAVEN_REPOSITORY}/$artifact" -o "/opt/spark/jars/$(basename "$artifact")"; done
+RUN mkdir -p /opt/spark/conf && printf 'spark.sql.shuffle.partitions 8\nspark.default.parallelism 4\nspark.ui.enabled false\n' > /opt/spark/conf/spark-defaults.conf
+RUN apt-get update && apt-get install -y --no-install-recommends procps && rm -rf /var/lib/apt/lists/*
+ENV SPARK_HOME=/opt/spark
+ENV PYSPARK_PYTHON=python3
+ENV PATH="/opt/spark/bin:${PATH}"
+WORKDIR /opt/atmosiq
+CMD ["sleep", "infinity"]

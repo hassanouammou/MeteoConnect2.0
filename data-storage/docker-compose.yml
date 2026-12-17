@@ -1,0 +1,65 @@
+name: atmosiq-storage
+
+services:
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: atmosiq6.0-minio
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in data-storage/.env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in data-storage/.env}
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+    restart: unless-stopped
+
+  storage-init:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.consumer
+    env_file: .env
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+    depends_on:
+      - minio
+    command: ["python", "-u", "jobs/create_buckets.py"]
+    restart: "no"
+
+  consumer:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.consumer
+    profiles: ["ingestion"]
+    env_file: .env
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+    depends_on:
+      storage-init:
+        condition: service_completed_successfully
+    restart: on-failure
+
+  spark:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.spark
+    container_name: atmosiq6.0-spark
+    env_file: .env
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      SPARK_LOCAL_IP: 127.0.0.1
+    volumes:
+      - ..:/opt/atmosiq:ro
+    depends_on:
+      storage-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  minio_data:
+
+networks:
+  default:
+    name: atmosiq-net

@@ -1,0 +1,75 @@
+# Use with docker-compose.yml: all services share atmosiq-net.
+services:
+  kafka:
+    container_name: atmosiq6.0-kafka
+    extends:
+      file: ../ingestion/docker-compose.yml
+      service: kafka
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+    volumes:
+      - kafka_data:/tmp/kraft-combined-logs
+  kafka-init:
+    extends:
+      file: ../ingestion/docker-compose.yml
+      service: kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+  mosquitto:
+    container_name: atmosiq6.0-mqtt
+    extends:
+      file: ../ingestion/docker-compose.yml
+      service: mosquitto
+    healthcheck:
+      test: ["CMD", "mosquitto_pub", "-h", "localhost", "-t", "atmosiq/health", "-m", "ready"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+  bridge:
+    container_name: atmosiq6.0-bridge
+    extends:
+      file: ../ingestion/docker-compose.yml
+      service: bridge
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      mosquitto:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from pathlib import Path; assert Path('/tmp/atmosiq6.0-bridge-ready').exists()"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+  consumer:
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: meteo
+      KAFKA_GROUP_ID: atmosiq-storage-v1
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+  replay:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.consumer
+    env_file: .env
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      MQTT_HOST: mosquitto
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: meteo
+      KAFKA_GROUP_ID: atmosiq-storage-v1
+    volumes:
+      - ..:/opt/atmosiq:ro
+    depends_on:
+      bridge:
+        condition: service_healthy
+      consumer:
+        condition: service_started
+    entrypoint: ["python", "-u", "/opt/atmosiq/data-storage/jobs/replay_dataset.py"]
+volumes:
+  kafka_data:
